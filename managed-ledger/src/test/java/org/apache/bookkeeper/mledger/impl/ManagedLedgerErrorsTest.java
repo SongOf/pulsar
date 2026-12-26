@@ -865,7 +865,7 @@ public class ManagedLedgerErrorsTest extends MockedBookKeeperTestCase {
 
         // Another broker took the topic over and fenced the ledger after this broker lost its metadata session: the
         // add must fail at once instead of waiting for the metadata service to check the ledger.
-        when(factory.isMetadataServiceAvailable()).thenReturn(false);
+        when(factory.isMetadataServiceAvailable(bkc)).thenReturn(false);
         when(factory.isMetadataSessionLost()).thenReturn(true);
         bkc.addEntryFailAfter(0, BKException.Code.LedgerFencedException);
 
@@ -1040,7 +1040,7 @@ public class ManagedLedgerErrorsTest extends MockedBookKeeperTestCase {
 
         // Only the connection is lost, so the session and its locks are still this broker's, and no other broker
         // can own the topic: the ledger, fenced by someone else such as auto-recovery, is replaced as before.
-        when(factory.isMetadataServiceAvailable()).thenReturn(false);
+        when(factory.isMetadataServiceAvailable(bkc)).thenReturn(false);
         when(factory.isMetadataSessionLost()).thenReturn(false);
         bkc.addEntryFailAfter(0, BKException.Code.LedgerFencedException);
 

@@ -25,6 +25,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -42,9 +43,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import lombok.Cleanup;
 import org.apache.bookkeeper.client.AsyncCallback.DeleteCallback;
 import org.apache.bookkeeper.client.BKException;
 import org.apache.bookkeeper.client.BookKeeper;
+import org.apache.bookkeeper.client.PulsarMockBookKeeper;
+import org.apache.bookkeeper.client.RackawareEnsemblePlacementPolicy;
+import org.apache.bookkeeper.conf.ClientConfiguration;
 import org.apache.bookkeeper.mledger.AsyncCallbacks.CloseCallback;
 import org.apache.bookkeeper.mledger.AsyncCallbacks.DeleteLedgerCallback;
 import org.apache.bookkeeper.mledger.AsyncCallbacks.OpenLedgerCallback;
@@ -62,10 +67,12 @@ import org.apache.bookkeeper.mledger.ReadOnlyManagedLedger;
 import org.apache.bookkeeper.mledger.impl.ManagedLedgerImpl.ManagedLedgerInitializeLedgerCallback;
 import org.apache.bookkeeper.mledger.util.Futures;
 import org.apache.bookkeeper.test.MockedBookKeeperTestCase;
+import org.apache.bookkeeper.test.ZooKeeperUtil;
 import org.apache.pulsar.common.api.proto.CommandSubscribe.InitialPosition;
 import org.apache.pulsar.metadata.api.MetadataStoreException;
 import org.apache.pulsar.metadata.api.Option;
 import org.apache.pulsar.metadata.api.Stat;
+import org.apache.pulsar.metadata.api.extended.SessionEvent;
 import org.apache.pulsar.metadata.impl.FaultInjectionMetadataStore;
 import org.awaitility.Awaitility;
 import org.testng.Assert;
@@ -73,6 +80,88 @@ import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class ManagedLedgerFactoryTest extends MockedBookKeeperTestCase {
+
+    @Test(timeOut = 45000)
+    public void testIndependentBookKeeperMetadataSession() throws Exception {
+        // Only BookKeeper uses this ZooKeeper server. The managed ledger store stays connected.
+        @Cleanup("killCluster")
+        ZooKeeperUtil cluster = new ZooKeeperUtil("/ledgers");
+        cluster.startCluster();
+        ClientConfiguration config = new ClientConfiguration().setMetadataServiceUri(cluster.getMetadataServiceUri())
+                .setNumWorkerThreads(1).setNumIOThreads(1);
+        @Cleanup("shutdown")
+        ManagedLedgerFactoryImpl localFactory = new ManagedLedgerFactoryImpl(metadataStore, config);
+        assertThat(localFactory.isMetadataServiceAvailable()).isTrue();
+        cluster.stopCluster();
+        try {
+            Awaitility.await().untilAsserted(() -> assertThat(localFactory.isMetadataServiceAvailable()).isFalse());
+            assertThat(localFactory.isMetadataSessionLost()).isFalse();
+        } finally {
+            cluster.restartCluster();
+        }
+        Awaitility.await().untilAsserted(() -> assertThat(localFactory.isMetadataServiceAvailable()).isTrue());
+        metadataStore.triggerSessionEvent(SessionEvent.ConnectionLost);
+        assertThat(localFactory.isMetadataServiceAvailable()).isFalse();
+        metadataStore.triggerSessionEvent(SessionEvent.Reconnected);
+        assertThat(localFactory.isMetadataServiceAvailable()).isTrue();
+    }
+
+    @Test(timeOut = 10000)
+    public void testMetadataAvailabilityDoesNotWaitForDriver() throws Exception {
+        BookKeeper client = spy(bkc);
+        CompletableFuture<Boolean> pending = new CompletableFuture<>();
+        doReturn(pending).when(client).isDriverMetadataServiceAvailable();
+        @Cleanup("shutdown")
+        ManagedLedgerFactoryImpl localFactory = new ManagedLedgerFactoryImpl(metadataStore, client);
+        assertThat(localFactory.isMetadataServiceAvailable()).isTrue();
+        pending.complete(false);
+        assertThat(localFactory.isMetadataServiceAvailable()).isFalse();
+        doReturn(CompletableFuture.failedFuture(new IllegalStateException("unavailable")))
+                .when(client).isDriverMetadataServiceAvailable();
+        assertThat(localFactory.isMetadataServiceAvailable()).isTrue();
+    }
+
+    @Test
+    public void testRolloverWaitsForLedgerBookKeeperMetadata() throws Exception {
+        // The default client stays connected while the client for the ledger's placement policy disconnects.
+        @Cleanup
+        PulsarMockBookKeeper defaultClient = new PulsarMockBookKeeper(bkExecutor);
+        @Cleanup("shutdown")
+        ManagedLedgerFactoryImpl localFactory = new ManagedLedgerFactoryImpl(metadataStore,
+                policy -> CompletableFuture.completedFuture(
+                        policy != null && policy.getPolicyClass() != null ? bkc : defaultClient),
+                new ManagedLedgerFactoryConfig());
+        ManagedLedgerConfig config = defaultConfig();
+        config.setBookKeeperEnsemblePlacementPolicyClassName(RackawareEnsemblePlacementPolicy.class);
+        config.setMaxEntriesPerLedger(3);
+        config.setMinimumRolloverTime(0, TimeUnit.SECONDS);
+        config.setMetadataMaxEntriesPerLedger(2);
+        config.setThrottleMarkDelete(0);
+        ManagedLedgerImpl ledger = (ManagedLedgerImpl) localFactory.open("bk-metadata-rollover", config);
+        ManagedCursorImpl cursor = (ManagedCursorImpl) ledger.openCursor("sub");
+        cursor.markDelete(ledger.addEntry(new byte[] {0}));
+        long dataLedger = ledger.currentLedger.getId();
+        long cursorLedger = cursor.getCursorLedger();
+        assertThat(cursorLedger).isNotNegative();
+
+        bkc.setDriverMetadataServiceAvailable(false);
+        assertThat(localFactory.isMetadataServiceAvailable()).isTrue();
+        for (int i = 1; i <= 5; i++) {
+            Position position = ledger.addEntry(new byte[] {(byte) i});
+            assertThat(position.getLedgerId()).isEqualTo(dataLedger);
+            cursor.markDelete(position);
+            assertThat(cursor.getPersistentMarkDeletedPosition()).isEqualTo(position);
+            assertThat(cursor.getCursorLedger()).isEqualTo(cursorLedger);
+        }
+        CompletableFuture<Void> trimmed = new CompletableFuture<>();
+        ledger.internalTrimLedgers(false, trimmed);
+        assertThat(trimmed).isCompletedExceptionally();
+
+        bkc.setDriverMetadataServiceAvailable(true);
+        cursor.markDelete(ledger.addEntry(new byte[] {6}));
+        assertThat(ledger.addEntry(new byte[] {7}).getLedgerId()).isNotEqualTo(dataLedger);
+        Awaitility.await().untilAsserted(() -> assertThat(cursor.getCursorLedger()).isNotEqualTo(cursorLedger));
+    }
 
     @Test
     public void testOffloadTokenBucketIsScopedToFactory() throws Exception {

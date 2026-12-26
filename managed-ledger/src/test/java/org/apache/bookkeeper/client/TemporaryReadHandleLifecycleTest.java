@@ -27,7 +27,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -694,7 +693,6 @@ public class TemporaryReadHandleLifecycleTest extends MockedBookKeeperTestCase {
 
     @Test
     public void testLateRecoveryReleasesListenerAfterFailedDeleteAndUnload() throws Exception {
-        factory = spy(factory);
         ManagedLedgerConfig config = defaultConfig().setRetentionTime(1, TimeUnit.DAYS).setRetentionSizeInMB(-1)
                 .setMaxUnackedRangesToPersistInMetadataStore(0);
         ManagedLedger ledger = factory.open("late-recovery-after-failed-delete", config);
@@ -719,11 +717,11 @@ public class TemporaryReadHandleLifecycleTest extends MockedBookKeeperTestCase {
             assertThat(opening).isNotDone();
             assertThat(activeListeners).containsExactly(listener);
 
-            doReturn(false).when(factory).isMetadataServiceAvailable();
+            bkc.setDriverMetadataServiceAvailable(false);
             try {
                 assertThatThrownBy(previousOwner::delete).hasMessageContaining("Metadata service is not available");
             } finally {
-                doCallRealMethod().when(factory).isMetadataServiceAvailable();
+                bkc.setDriverMetadataServiceAvailable(true);
             }
             assertThat(previousOwner.getState()).isEqualTo(ManagedLedgerImpl.State.FencedForDeletion);
             assertThatThrownBy(previousOwner::close).isInstanceOf(ManagedLedgerFencedException.class);

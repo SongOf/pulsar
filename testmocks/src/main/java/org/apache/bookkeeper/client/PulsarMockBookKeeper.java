@@ -86,6 +86,14 @@ public class PulsarMockBookKeeper extends BookKeeper {
     private volatile long defaultAddEntryDelayMillis = 1L;
     private volatile long defaultReadEntriesDelayMillis = 1L;
 
+    @Setter
+    private volatile boolean driverMetadataServiceAvailable = true;
+
+    @Override
+    public CompletableFuture<Boolean> isDriverMetadataServiceAvailable() {
+        return CompletableFuture.completedFuture(driverMetadataServiceAvailable);
+    }
+
     @Override
     public ClientConfiguration getConf() {
         return super.getConf();
