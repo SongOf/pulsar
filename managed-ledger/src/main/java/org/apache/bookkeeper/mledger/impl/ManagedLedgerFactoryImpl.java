@@ -170,11 +170,7 @@ public class ManagedLedgerFactoryImpl implements ManagedLedgerFactory {
     private long shutdownLedgerCloseTimeoutMillis =
             TimeUnit.SECONDS.toMillis(ManagedLedgerImpl.AsyncOperationTimeoutSeconds);
 
-    /**
-     * Keep a flag to indicate whether we're currently connected to the metadata service.
-     */
-    @Getter
-    private boolean metadataServiceAvailable;
+    private volatile boolean metadataServiceAvailable;
     private volatile boolean metadataSessionLost;
     private final ManagedLedgerConfig defaultManagedLedgerConfig;
 
@@ -326,6 +322,27 @@ public class ManagedLedgerFactoryImpl implements ManagedLedgerFactory {
         @Override
         public void close() throws Exception {
             bkClient.close();
+        }
+    }
+
+    /** Broker-wide checks such as load shedding use the default BookKeeper client. */
+    public boolean isMetadataServiceAvailable() {
+        return isMetadataServiceAvailable(null);
+    }
+
+    // A ledger with a custom placement policy can have its own BookKeeper client and metadata session.
+    boolean isMetadataServiceAvailable(BookKeeper bookKeeper) {
+        if (!metadataServiceAvailable) {
+            return false;
+        }
+        try {
+            // The ZooKeeper driver returns a snapshot. Never wait on a ledger thread for an asynchronous
+            // provider, and preserve the existing behavior unless the driver reports a disconnection.
+            BookKeeper client = bookKeeper != null ? bookKeeper : getBookKeeper().getNow(null);
+            return client == null || client.isDriverMetadataServiceAvailable().getNow(true);
+        } catch (RuntimeException e) {
+            log.debug().exception(e).log("Could not determine BookKeeper metadata service availability");
+            return true;
         }
     }
 

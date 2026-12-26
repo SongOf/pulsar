@@ -5352,10 +5352,9 @@ public class ManagedCursorImpl implements ManagedCursor {
                 Math.ceil(getConfig().getMetadataMaxEntriesPerLedger() * rolloverEntriesJitter);
         long maximumLedgerRolloverTimeMs = (long)
                 (getConfig().getLedgerRolloverTimeout() * 1000L * rolloverTimeJitter);
-        if (ledger.getFactory().isMetadataServiceAvailable()
-                && (lh.getLastAddConfirmed() >= maximumLedgerRolloverEntries
+        if ((lh.getLastAddConfirmed() >= maximumLedgerRolloverEntries
                 || lastLedgerSwitchTimestamp < (now - maximumLedgerRolloverTimeMs))
-                && !state.isClosed()) {
+                && !state.isClosed() && ledger.getFactory().isMetadataServiceAvailable(bookkeeper)) {
             // It's safe to modify the timestamp since this method will be only called from a callback, implying that
             // calls will be serialized on one single thread
             lastLedgerSwitchTimestamp = now;

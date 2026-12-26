@@ -416,6 +416,27 @@ public class PulsarRegistrationClientTest extends BaseMetadataStoreTest {
         return new Object[][] {{false}, {true}};
     }
 
+    @Test
+    public void testDriverMetadataServiceAvailability() throws Exception {
+        @Cleanup
+        FailingReadsMetadataStore store = new FailingReadsMetadataStore("memory:" + UUID.randomUUID());
+        PulsarMetadataClientDriver.init();
+        ClientConfiguration conf = new ClientConfiguration()
+                .setMetadataServiceUri("metadata-store:memory:local")
+                .setNumWorkerThreads(1)
+                .setNumIOThreads(1);
+        conf.setProperty(AbstractMetadataDriver.METADATA_STORE_INSTANCE, store);
+        @Cleanup
+        BookKeeper bk = new BookKeeper(conf);
+        assertThat(bk.isDriverMetadataServiceAvailable()).isCompletedWithValue(true);
+        store.sendSessionEvent(SessionEvent.ConnectionLost);
+        Awaitility.await().untilAsserted(() -> assertThat(bk.isDriverMetadataServiceAvailable())
+                .isCompletedWithValue(false));
+        store.sendSessionEvent(SessionEvent.Reconnected);
+        Awaitility.await().untilAsserted(() -> assertThat(bk.isDriverMetadataServiceAvailable())
+                .isCompletedWithValue(true));
+    }
+
     @Test(dataProvider = "readOnly")
     public void testBookieWatcherRecoversAfterFailedRead(boolean readOnly) throws Exception {
         @Cleanup

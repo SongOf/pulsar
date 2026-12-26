@@ -21,6 +21,7 @@ package org.apache.pulsar.metadata.bookkeeper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import org.apache.bookkeeper.conf.ClientConfiguration;
 import org.apache.bookkeeper.discover.RegistrationClient;
@@ -68,6 +69,15 @@ public class PulsarMetadataClientDriver extends AbstractMetadataDriver implement
     @Override
     public LayoutManager getLayoutManager() {
         return layoutManager;
+    }
+
+    @Override
+    public CompletableFuture<Boolean> isMetadataServiceAvailable() {
+        // The metadata-store: driver can use a separate store from the broker's local metadata store.
+        if (registrationClient instanceof PulsarRegistrationClient client) {
+            return CompletableFuture.completedFuture(client.isMetadataServiceAvailable());
+        }
+        return MetadataClientDriver.super.isMetadataServiceAvailable();
     }
 
     @Override

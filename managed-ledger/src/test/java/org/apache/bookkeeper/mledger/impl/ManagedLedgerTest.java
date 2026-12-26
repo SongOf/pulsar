@@ -6655,25 +6655,19 @@ public class ManagedLedgerTest extends MockedBookKeeperTestCase {
 
     @Test
     public void testDontRollOverInactiveLedgersWhenMetadataServiceInvalid() throws Exception {
-        int inactiveLedgerRollOverTimeMs = 5;
-        @Cleanup("shutdown")
-        ManagedLedgerFactoryImpl factory = spy(new ManagedLedgerFactoryImpl(metadataStore, bkc));
-        // mock metadata service invalid
-        when(factory.isMetadataServiceAvailable()).thenReturn(false);
-        ManagedLedgerConfig config = defaultConfig();
-        initManagedLedgerConfig(config);
-        config.setInactiveLedgerRollOverTime(inactiveLedgerRollOverTimeMs, TimeUnit.MILLISECONDS);
+        ManagedLedgerConfig config = initManagedLedgerConfig(defaultConfig());
+        config.setInactiveLedgerRollOverTime(5, TimeUnit.MILLISECONDS);
         ManagedLedgerImpl ledger = (ManagedLedgerImpl) factory.open("rollover_inactive", config);
+        ledger.addEntry(new byte[] {1});
+        Awaitility.await().until(() -> System.currentTimeMillis() > ledger.getLastAddEntryTime() + 5);
 
-        long ledgerId = ledger.currentLedger.getId();
-
-        Thread.sleep(inactiveLedgerRollOverTimeMs * 5);
-        ledger.checkInactiveLedgerAndRollOver();
-
-        Thread.sleep(inactiveLedgerRollOverTimeMs * 5);
-        ledger.checkInactiveLedgerAndRollOver();
-
-        assertEquals(ledger.currentLedger.getId(), ledgerId);
+        metadataStore.triggerSessionEvent(SessionEvent.ConnectionLost);
+        assertThat(ledger.checkInactiveLedgerAndRollOver()).isFalse();
+        bkc.setDriverMetadataServiceAvailable(false);
+        metadataStore.triggerSessionEvent(SessionEvent.Reconnected);
+        assertThat(ledger.checkInactiveLedgerAndRollOver()).isFalse();
+        bkc.setDriverMetadataServiceAvailable(true);
+        assertThat(ledger.checkInactiveLedgerAndRollOver()).isTrue();
 
         ledger.close();
     }

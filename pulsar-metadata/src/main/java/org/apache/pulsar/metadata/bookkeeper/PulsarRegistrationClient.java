@@ -82,7 +82,7 @@ public class PulsarRegistrationClient implements RegistrationClient {
     private final FutureUtil.Sequencer<Void> sequencer;
     private final Runnable cancelListener;
     private final Runnable cancelSessionListener;
-    private SessionEvent lastMetadataSessionEvent;
+    private volatile boolean metadataServiceAvailable = true;
 
     public PulsarRegistrationClient(MetadataStore store,
                                     String ledgersRootPath) {
@@ -118,9 +118,13 @@ public class PulsarRegistrationClient implements RegistrationClient {
         executor.shutdownNow();
     }
 
+    boolean isMetadataServiceAvailable() {
+        return metadataServiceAvailable;
+    }
+
     private void refreshBookies(SessionEvent sessionEvent) {
-        lastMetadataSessionEvent = sessionEvent;
-        if (!SessionEvent.Reconnected.equals(sessionEvent) && !SessionEvent.SessionReestablished.equals(sessionEvent)){
+        metadataServiceAvailable = sessionEvent.isConnected();
+        if (!sessionEvent.isConnected()) {
             return;
         }
         sequencer.sequential(() -> {

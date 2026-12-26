@@ -5250,7 +5250,7 @@ public class ManagedLedgerImpl implements ManagedLedger, CreateCallback {
 
         internalEvictOffloadedLedgers();
 
-        if (!factory.isMetadataServiceAvailable()) {
+        if (!factory.isMetadataServiceAvailable(bookKeeper)) {
             // Defer trimming of ledger if we cannot connect to metadata service
             promise.completeExceptionally(new MetaStoreException("Metadata service is not available"));
             return;
@@ -6927,31 +6927,27 @@ public class ManagedLedgerImpl implements ManagedLedger, CreateCallback {
 
     @VisibleForTesting
     protected boolean currentLedgerIsFull() {
-        if (!factory.isMetadataServiceAvailable()) {
-            // We don't want to trigger metadata operations if we already know that we're currently disconnected
-            return false;
-        }
-
         boolean spaceQuotaReached = (currentLedgerEntries >= config.getMaxEntriesPerLedger()
                 || currentLedgerSize >= (config.getMaxSizePerLedgerMb() * MegaByte));
 
         long timeSinceLedgerCreationMs = clock.millis() - lastLedgerCreatedTimestamp;
         boolean maxLedgerTimeReached = timeSinceLedgerCreationMs >= config.getMaximumRolloverTimeMs();
 
-        if (spaceQuotaReached || maxLedgerTimeReached) {
-            if (config.getMinimumRolloverTimeMs() > 0) {
-
-                boolean switchLedger = timeSinceLedgerCreationMs > config.getMinimumRolloverTimeMs();
-                log.debug().attr("diffMs", () -> clock.millis() - lastLedgerCreatedTimestamp)
-                        .attr("thresholdMs", config.getMinimumRolloverTimeMs())
-                        .attr("switchLedger", switchLedger).log("Checking ledger rollover");
-                return switchLedger;
-            } else {
-                return true;
-            }
-        } else {
+        if (!spaceQuotaReached && !maxLedgerTimeReached) {
             return false;
         }
+        long minimumRolloverTimeMs = config.getMinimumRolloverTimeMs();
+        if (minimumRolloverTimeMs > 0) {
+            boolean switchLedger = timeSinceLedgerCreationMs > minimumRolloverTimeMs;
+            log.debug().attr("diffMs", timeSinceLedgerCreationMs)
+                    .attr("thresholdMs", minimumRolloverTimeMs)
+                    .attr("switchLedger", switchLedger).log("Checking ledger rollover");
+            if (!switchLedger) {
+                return false;
+            }
+        }
+        // Check the driver's session only when this append would otherwise trigger a rollover.
+        return factory.isMetadataServiceAvailable(bookKeeper);
     }
 
     public List<LedgerInfo> getLedgersInfoAsList() {
@@ -7775,10 +7771,10 @@ public class ManagedLedgerImpl implements ManagedLedger, CreateCallback {
 
     @Override
     public boolean checkInactiveLedgerAndRollOver() {
-        if (factory.isMetadataServiceAvailable()
-                && currentLedgerEntries > 0
+        if (currentLedgerEntries > 0
                 && inactiveLedgerRollOverTimeMs > 0
-                && System.currentTimeMillis() > (lastAddEntryTimeMs + inactiveLedgerRollOverTimeMs)) {
+                && System.currentTimeMillis() > (lastAddEntryTimeMs + inactiveLedgerRollOverTimeMs)
+                && factory.isMetadataServiceAvailable(bookKeeper)) {
             if (STATE_UPDATER.compareAndSet(this, State.LedgerOpened, State.ClosingLedger)) {
                 log.info().attr("lastAddEntryTimeMs", lastAddEntryTimeMs).log("Closing inactive ledger");
                 LedgerHandle currentLedger = this.currentLedger;
